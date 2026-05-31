@@ -90,6 +90,13 @@ class TestParseSchedule:
         assert result["kind"] == "interval"
         assert result["minutes"] == 30
 
+    def test_every_with_starting_anchor(self):
+        result = parse_schedule("every 5h starting 2026-05-31T13:31:00+01:00")
+        assert result["kind"] == "interval"
+        assert result["minutes"] == 300
+        assert result["anchor_at"] == "2026-05-31T13:31:00+01:00"
+        assert result["display"] == "every 300m starting 2026-05-31 13:31"
+
     def test_cron_expression(self):
         pytest.importorskip("croniter")
         result = parse_schedule("0 9 * * *")
@@ -158,6 +165,43 @@ class TestComputeNextRun:
         next_dt = datetime.fromisoformat(result)
         # Should be ~30 minutes from last run
         assert next_dt > datetime.now().astimezone() + timedelta(minutes=29)
+
+    def test_anchored_interval_first_run_returns_anchor_when_future(self, monkeypatch):
+        now = datetime(2026, 5, 31, 9, 28, 0, tzinfo=timezone.utc)
+        monkeypatch.setattr("cron.jobs._hermes_now", lambda: now)
+
+        schedule = {
+            "kind": "interval",
+            "minutes": 300,
+            "anchor_at": "2026-05-31T13:31:00+01:00",
+        }
+
+        assert compute_next_run(schedule) == "2026-05-31T13:31:00+01:00"
+
+    def test_anchored_interval_next_run_uses_anchor_not_last_run_drift(self, monkeypatch):
+        now = datetime(2026, 5, 31, 12, 32, 15, tzinfo=timezone.utc)
+        monkeypatch.setattr("cron.jobs._hermes_now", lambda: now)
+
+        schedule = {
+            "kind": "interval",
+            "minutes": 300,
+            "anchor_at": "2026-05-31T13:31:00+01:00",
+        }
+        last_run_at = "2026-05-31T13:31:47+01:00"
+
+        assert compute_next_run(schedule, last_run_at=last_run_at) == "2026-05-31T18:31:00+01:00"
+
+    def test_anchored_interval_skips_to_next_future_slot_after_many_periods(self, monkeypatch):
+        now = datetime(2026, 6, 1, 7, 45, 0, tzinfo=timezone.utc)
+        monkeypatch.setattr("cron.jobs._hermes_now", lambda: now)
+
+        schedule = {
+            "kind": "interval",
+            "minutes": 300,
+            "anchor_at": "2026-05-31T13:31:00+01:00",
+        }
+
+        assert compute_next_run(schedule, last_run_at=now.isoformat()) == "2026-06-01T09:31:00+01:00"
 
     def test_cron_returns_future(self):
         pytest.importorskip("croniter")

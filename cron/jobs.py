@@ -221,6 +221,8 @@ def parse_schedule(schedule: str) -> Dict[str, Any]:
         "2h"               → once in 2 hours
         "every 30m"        → recurring every 30 minutes
         "every 2h"         → recurring every 2 hours
+        "every 5h starting 2026-05-31T13:31:00+01:00"
+                            → recurring every 5 hours anchored to that time
         "0 9 * * *"        → cron expression
         "2026-02-03T14:00" → once at timestamp
     """
@@ -228,15 +230,35 @@ def parse_schedule(schedule: str) -> Dict[str, Any]:
     original = schedule
     schedule_lower = schedule.lower()
     
-    # "every X" pattern → recurring interval
+    # "every X [starting ISO_TIMESTAMP]" pattern → recurring interval,
+    # optionally anchored to an exact cadence start time. Anchored intervals
+    # avoid drift: "every 5h starting 2026-05-31T13:31:00+01:00" always runs
+    # at 13:31, 18:31, 23:31, 04:31, ... rather than last-run + 5h.
     if schedule_lower.startswith("every "):
         duration_str = schedule[6:].strip()
+        anchor_at = None
+        anchor_dt = None
+        anchor_match = re.match(r"^(.+?)\s+(?:starting|from)\s+(.+)$", duration_str, re.IGNORECASE)
+        if anchor_match:
+            duration_str = anchor_match.group(1).strip()
+            raw_anchor = anchor_match.group(2).strip()
+            try:
+                anchor_dt = datetime.fromisoformat(raw_anchor.replace('Z', '+00:00'))
+                if anchor_dt.tzinfo is None:
+                    anchor_dt = anchor_dt.astimezone()
+            except ValueError as e:
+                raise ValueError(f"Invalid interval anchor timestamp '{raw_anchor}': {e}")
+            anchor_at = anchor_dt.isoformat()
         minutes = parse_duration(duration_str)
-        return {
+        parsed = {
             "kind": "interval",
             "minutes": minutes,
             "display": f"every {minutes}m"
         }
+        if anchor_at and anchor_dt:
+            parsed["anchor_at"] = anchor_at
+            parsed["display"] = f"every {minutes}m starting {anchor_dt.strftime('%Y-%m-%d %H:%M')}"
+        return parsed
     
     # Check for cron expression (5 or 6 space-separated fields)
     # Cron fields: minute hour day month weekday [year]
@@ -289,7 +311,8 @@ def parse_schedule(schedule: str) -> Dict[str, Any]:
     raise ValueError(
         f"Invalid schedule '{original}'. Use:\n"
         f"  - Duration: '30m', '2h', '1d' (one-shot)\n"
-        f"  - Interval: 'every 30m', 'every 2h' (recurring)\n"
+        f"  - Interval: 'every 30m', 'every 2h', "
+        f"'every 5h starting 2026-05-31T13:31:00+01:00' (recurring)\n"
         f"  - Cron: '0 9 * * *' (cron expression)\n"
         f"  - Timestamp: '2026-02-03T14:00:00' (one-shot at time)"
     )
@@ -386,6 +409,26 @@ def compute_next_run(schedule: Dict[str, Any], last_run_at: Optional[str] = None
 
     elif schedule["kind"] == "interval":
         minutes = schedule["minutes"]
+        anchor_at = schedule.get("anchor_at")
+        if anchor_at:
+            anchor = datetime.fromisoformat(anchor_at)
+            if anchor.tzinfo is None:
+                anchor = _ensure_aware(anchor)
+            # Anchored intervals use the fixed anchor lattice, not actual
+            # execution time. This prevents delayed runs from drifting the
+            # cadence (e.g. 13:31, 18:31, 23:31 stays exact forever).
+            base = now
+            if last_run_at:
+                base = max(base, _ensure_aware(datetime.fromisoformat(last_run_at)))
+            base = _ensure_aware(base).astimezone(anchor.tzinfo)
+            if base < anchor:
+                next_run = anchor
+            else:
+                interval_seconds = minutes * 60
+                elapsed_seconds = (base - anchor).total_seconds()
+                slots_elapsed = int(elapsed_seconds // interval_seconds) + 1
+                next_run = anchor + timedelta(seconds=slots_elapsed * interval_seconds)
+            return next_run.isoformat()
         if last_run_at:
             # Next run is last_run + interval
             last = _ensure_aware(datetime.fromisoformat(last_run_at))

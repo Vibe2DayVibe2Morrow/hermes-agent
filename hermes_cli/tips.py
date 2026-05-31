@@ -181,7 +181,7 @@ TIPS = [
     "Cron jobs can attach skills: hermes cron add --skill blogwatcher \"Check for new posts\".",
     "Cron delivery targets include telegram, discord, slack, email, sms, and 12+ more platforms.",
     "If a cron response starts with [SILENT], delivery is suppressed — useful for monitoring-only jobs.",
-    "Cron supports relative delays (30m), intervals (every 2h), cron expressions, and ISO timestamps.",
+    "Cron supports relative delays (30m), intervals (every 2h), anchored intervals (every 5h starting 2026-05-31T13:31:00+01:00), cron expressions, and ISO timestamps.",
     "Cron jobs run in completely fresh agent sessions — prompts must be self-contained.",
 
     # --- Voice ---
